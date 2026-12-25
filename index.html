@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Elsewhere</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Widgets/widgets.css">
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Cesium.js"></script>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0d2b45;color:#fff;font:16px system-ui,sans-serif}
+#world,#street{position:absolute;inset:0}
+#street{display:none;z-index:2}
+.bar{position:absolute;left:12px;right:12px;z-index:3;display:flex;gap:8px}
+#top{top:calc(12px + env(safe-area-inset-top))}
+#bottom{bottom:calc(36px + env(safe-area-inset-bottom))}
+input,button{font:inherit;border:0;border-radius:12px;padding:12px 14px;min-width:0}
+input{flex:1;background:#fff;color:#0d2b45}
+button{background:#ffcf4a;color:#0d2b45;font-weight:600}
+#bottom button{flex:1}
+#msg{position:absolute;left:12px;right:12px;top:calc(72px + env(safe-area-inset-top));z-index:3;text-shadow:0 1px 4px #000}
+#setup{position:absolute;inset:0;z-index:5;background:#0d2b45;padding:24px;display:flex;flex-direction:column;justify-content:center;gap:12px}
+#setup input{flex:none}
+</style>
+</head>
+<body>
+<div id="world"></div>
+<div id="street"></div>
+<form class="bar" id="top">
+  <input id="q" placeholder="Where to?" aria-label="Place to visit">
+  <button>Go</button>
+</form>
+<div id="msg" role="status"></div>
+<div class="bar" id="bottom">
+  <button id="surprise">Surprise me</button>
+  <button id="toggle">Drop to street</button>
+</div>
+<form id="setup">
+  <h1>Elsewhere</h1>
+  <label for="key">Paste your Google Maps API key. It is saved only in this browser.</label>
+  <input id="key" autocomplete="off" required>
+  <button>Start exploring</button>
+</form>
+
+<script>
+const $ = id => document.getElementById(id);
+const say = text => $('msg').textContent = text;
+const places = ['Eiffel Tower','Taj Mahal','Machu Picchu','Colosseum Rome','Shibuya Crossing','Sydney Opera House','Petra Jordan','Golden Gate Bridge','Santorini','Pyramids of Giza'];
+let viewer, geocoder, elevation, streetService, pano, here;
+
+let saved = '';
+try { saved = localStorage.getItem('gkey') || ''; } catch (e) {}
+$('key').value = saved;
+
+$('setup').onsubmit = e => {
+  e.preventDefault();
+  const key = $('key').value.trim();
+  try { localStorage.setItem('gkey', key); } catch (e) {}
+  window.ready = () => start(key);
+  const s = document.createElement('script');
+  s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&callback=ready';
+  s.onerror = () => say('Google Maps did not load. Check your connection.');
+  document.head.appendChild(s);
+  $('setup').style.display = 'none';
+};
+window.gm_authFailure = () => say('Google rejected the key. Check billing, enabled APIs and website restrictions.');
+
+async function start(key) {
+  geocoder = new google.maps.Geocoder();
+  elevation = new google.maps.ElevationService();
+  streetService = new google.maps.StreetViewService();
+  viewer = new Cesium.Viewer('world', {
+    globe: false, baseLayer: false, baseLayerPicker: false, geocoder: false,
+    animation: false, timeline: false, homeButton: false, sceneModePicker: false,
+    navigationHelpButton: false, fullscreenButton: false
+  });
+  try {
+    const tiles = await Cesium.Cesium3DTileset.fromUrl(
+      'https://tile.googleapis.com/v1/3dtiles/root.json?key=' + encodeURIComponent(key),
+      { showCreditsOnScreen: true });
+    viewer.scene.primitives.add(tiles);
+    visit('Eiffel Tower');
+  } catch (e) {
+    say('3D view failed. Is the Map Tiles API enabled for this key?');
+  }
+}
+
+async function visit(name) {
+  if (!geocoder) return;
+  say('Flying to ' + name + '…');
+  try {
+    const { results } = await geocoder.geocode({ address: name });
+    here = results[0].geometry.location;
+    showWorld();
+    let height = 0;
+    try {
+      const r = await elevation.getElevationForLocations({ locations: [here] });
+      height = r.results[0].elevation;
+    } catch (e) {}
+    const target = Cesium.Cartesian3.fromDegrees(here.lng(), here.lat(), height);
+    viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(target, 150), {
+      offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-30), 900),
+      duration: 4
+    });
+    say(results[0].formatted_address);
+  } catch (e) {
+    say('Could not find that place. Try adding the country.');
+  }
+}
+
+function showWorld() {
+  $('street').style.display = 'none';
+  $('toggle').textContent = 'Drop to street';
+}
+
+async function showStreet() {
+  if (!here) return say('Search for a place first.');
+  try {
+    const { data } = await streetService.getPanorama({ location: here, radius: 1000, preference: 'nearest' });
+    $('street').style.display = 'block';
+    $('toggle').textContent = 'Back to 3D';
+    pano = pano || new google.maps.StreetViewPanorama($('street'), {
+      addressControl: false, fullscreenControl: false,
+      motionTracking: true, motionTrackingControl: true
+    });
+    pano.setPano(data.location.pano);
+    pano.setVisible(true);
+  } catch (e) {
+    say('No Street View within 1 km of here.');
+  }
+}
+
+$('top').onsubmit = e => { e.preventDefault(); $('q').blur(); if ($('q').value.trim()) visit($('q').value.trim()); };
+$('surprise').onclick = () => visit(places[Math.floor(Math.random() * places.length)]);
+$('toggle').onclick = () => $('street').style.display === 'block' ? showWorld() : showStreet();
+</script>
+</body>
+</html>
